@@ -7,10 +7,10 @@ The CHiCKenOS system architecture is designed to boot and run on x86 platforms u
 The system includes a 80x25 VGA text console at memory address `0x000B8000`. This console is used for system output and debugging. The kernel initializes the VGA memory and sets up the console buffer.
 
 ## 2.3 Team Roles & Task Matrix
-- **Heaven Harley B. Silay:** Process Management (Round Robin Scheduling)
+- **Heaven Harley B. Silay:** Deadlock Avoidance (Resource Allocation Graph)
 - **Cyrus Alain B. Durango:** Memory Management (Fixed-Size Memory Partitions)
-- **Casimera A. Espenido:** Deadlock Avoidance (Resource Allocation Graph)
-- **Kristine Anne M. Giangan:** Documentation & Portfolio Management
+- **Casimera A. Espenido:** Process Management (Round Robin Scheduling)
+- **Kristine Anne M. Giangan:** Process Management (Round Robin Scheduling)
 
 ## 2.4 System Design
 ### 3.1 Software Architecture & Data Flow

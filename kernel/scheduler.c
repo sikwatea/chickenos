@@ -1,13 +1,31 @@
 #include "scheduler.h"
 #include "vga.h"
 
-#define MAX_PROCS 8
-#define TIME_QUANTUM 2
+#define DEFAULT_QUANTUM 2
 
 static pcb_t proc_table[MAX_PROCS];
-static uint32_t time_quantum = TIME_QUANTUM;
+static uint32_t time_quantum = DEFAULT_QUANTUM;
 static int32_t current_idx = -1;
 static uint32_t next_pid = 1;
+
+/* FIFO ready queue of proc_table indices (circular buffer). */
+static int32_t ready_q[MAX_PROCS];
+static uint32_t q_head = 0;
+static uint32_t q_count = 0;
+
+static void q_push(int32_t idx) {
+    if (q_count >= MAX_PROCS) return;
+    ready_q[(q_head + q_count) % MAX_PROCS] = idx;
+    q_count++;
+}
+
+static int32_t q_pop(void) {
+    if (q_count == 0) return -1;
+    int32_t idx = ready_q[q_head];
+    q_head = (q_head + 1) % MAX_PROCS;
+    q_count--;
+    return idx;
+}
 
 static void copy_name(char *dst, const char *src) {
     uint32_t i = 0;
@@ -18,20 +36,34 @@ static void copy_name(char *dst, const char *src) {
     dst[i] = '\0';
 }
 
-static int32_t find_next_ready(int32_t start_after) {
-    for (uint32_t offset = 1; offset <= MAX_PROCS; offset++) {
-        uint32_t idx = (uint32_t)(start_after + (int32_t)offset) % MAX_PROCS;
-        if (proc_table[idx].state == PROC_READY) {
-            return (int32_t)idx;
-        }
+static const char *state_name(proc_state_t s) {
+    switch (s) {
+        case PROC_UNUSED:     return "UNUSED";
+        case PROC_READY:      return "READY";
+        case PROC_RUNNING:    return "RUNNING";
+        case PROC_BLOCKED:    return "BLOCKED";
+        case PROC_TERMINATED: return "DONE";
     }
-    return -1;
+    return "?";
 }
 
-void rr_init(uint32_t time_quantum) {
-    time_quantum = (time_quantum == 0) ? 1 : time_quantum;
+/* Take the next process off the ready queue and make it the running one. */
+static void dispatch_next(void) {
+    current_idx = q_pop();
+    if (current_idx >= 0) {
+        proc_table[current_idx].state = PROC_RUNNING;
+        proc_table[current_idx].quantum_used = 0;
+    }
+}
+
+void rr_init(uint32_t quantum) {
+    /* Parameter renamed: the old name shadowed the global, so the
+       global quantum was never actually updated. */
+    time_quantum = (quantum == 0) ? 1 : quantum;
     current_idx = -1;
     next_pid = 1;
+    q_head = 0;
+    q_count = 0;
     for (uint32_t i = 0; i < MAX_PROCS; i++) {
         proc_table[i].state = PROC_UNUSED;
         proc_table[i].pid = 0;
@@ -44,60 +76,52 @@ void rr_init(uint32_t time_quantum) {
 
 int32_t rr_add_process(const char *name, uint32_t burst_ticks) {
     for (uint32_t i = 0; i < MAX_PROCS; i++) {
-        if (proc_table[i].state == PROC_UNUSED) {
+        /* Terminated slots are reusable so the table never fills up. */
+        if (proc_table[i].state == PROC_UNUSED ||
+            proc_table[i].state == PROC_TERMINATED) {
             proc_table[i].pid = next_pid++;
             copy_name(proc_table[i].name, name);
-            proc_table[i].state = PROC_READY;
             proc_table[i].burst_remaining = burst_ticks;
             proc_table[i].quantum_used = 0;
+            proc_table[i].esp = 0;
 
             if (current_idx < 0) {
                 current_idx = (int32_t)i;
                 proc_table[i].state = PROC_RUNNING;
+            } else {
+                proc_table[i].state = PROC_READY;
+                q_push((int32_t)i);
             }
             return (int32_t)proc_table[i].pid;
         }
     }
-    return -1;
+    return -1; /* process table full */
 }
 
 void rr_tick(void) {
-    if (current_idx < 0 || proc_table[current_idx].state != PROC_RUNNING) {
-        current_idx = find_next_ready(-1);
-        if (current_idx >= 0) {
-            proc_table[current_idx].state = PROC_RUNNING;
-            proc_table[current_idx].quantum_used = 0;
-        }
+    /* CPU idle: pick up work if any has arrived. */
+    if (current_idx < 0) {
+        dispatch_next();
         return;
     }
 
     pcb_t *p = &proc_table[current_idx];
-    if (p->burst_remaining > 0) {
-        p->burst_remaining--;
-    }
+    if (p->burst_remaining > 0) p->burst_remaining--;
     p->quantum_used++;
 
     if (p->burst_remaining == 0) {
+        /* Finished: free the CPU and run the next ready process. */
         p->state = PROC_TERMINATED;
-        int32_t next = find_next_ready(current_idx);
-        current_idx = next;
-        if (current_idx >= 0) {
-            proc_table[current_idx].state = PROC_RUNNING;
-            proc_table[current_idx].quantum_used = 0;
-        }
-        return;
-    }
-
-    if (p->quantum_used >= time_quantum) {
-        p->state = PROC_READY;
-        p->quantum_used = 0;
-        int32_t next = find_next_ready(current_idx);
-        if (next >= 0) {
-            current_idx = next;
-            proc_table[current_idx].state = PROC_RUNNING;
-            proc_table[current_idx].quantum_used = 0;
+        dispatch_next();
+    } else if (p->quantum_used >= time_quantum) {
+        /* Quantum expired: preempt to the back of the queue. */
+        if (q_count > 0) {
+            p->state = PROC_READY;
+            p->quantum_used = 0;
+            q_push(current_idx);
+            dispatch_next();
         } else {
-            p->state = PROC_RUNNING;
+            p->quantum_used = 0; /* nobody else waiting: keep running */
         }
     }
 }
@@ -112,8 +136,8 @@ void rr_dump_table(void) {
         vga_print_int((int32_t)proc_table[i].pid);
         vga_print(" (");
         vga_print(proc_table[i].name);
-        vga_print(") state=");
-        vga_print_int((int32_t)proc_table[i].state);
+        vga_print(") ");
+        vga_print(state_name(proc_table[i].state));
         vga_print(" rem=");
         vga_print_int((int32_t)proc_table[i].burst_remaining);
         vga_print("\n");

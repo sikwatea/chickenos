@@ -9,7 +9,7 @@ The system includes a 80x25 VGA text console at memory address `0x000B8000`. Thi
 ## 2.3 Team Roles & Task Matrix
 - **Heaven Harley B. Silay:** Deadlock Avoidance (Resource Allocation Graph)
 - **Cyrus Alain B. Durango:** Memory Management (Fixed-Size Memory Partitions)
-- **Casimera A. Espenido:** Process Management (Round Robin Scheduling) 
+- **Casimera A. Espenido:** Process Management (Round Robin Scheduling)
 - **Kristine Anne M. Giangan:** Process Management (Round Robin Scheduling)
 
 ## 2.4 System Design

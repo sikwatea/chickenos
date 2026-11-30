@@ -14,7 +14,7 @@ _start:
 
     ; print debug to check display
     mov word [0xB8000], 0x0E42   ; yellow 'B' at top-left
-    call kernel_main
+    ;call kernel_main
 
 .hang:
     cli

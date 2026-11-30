@@ -27,6 +27,22 @@ static int32_t q_pop(void) {
     return idx;
 }
 
+static void q_remove(int32_t idx) {
+    int32_t remaining[MAX_PROCS];
+    uint32_t remaining_count = 0;
+
+    while (q_count > 0) {
+        int32_t queued = q_pop();
+        if (queued != idx) {
+            remaining[remaining_count++] = queued;
+        }
+    }
+    q_head = 0;
+    for (uint32_t i = 0; i < remaining_count; i++) {
+        q_push(remaining[i]);
+    }
+}
+
 static void copy_name(char *dst, const char *src) {
     uint32_t i = 0;
     while (src && src[i] != '\0' && i < 15) {
@@ -42,6 +58,7 @@ static const char *state_name(proc_state_t s) {
         case PROC_READY:      return "READY";
         case PROC_RUNNING:    return "RUNNING";
         case PROC_BLOCKED:    return "BLOCKED";
+        case PROC_WAITING_MEM: return "WAITING_MEM";
         case PROC_TERMINATED: return "DONE";
     }
     return "?";
@@ -142,4 +159,23 @@ void rr_dump_table(void) {
         vga_print_int((int32_t)proc_table[i].burst_remaining);
         vga_print("\n");
     }
+}
+
+bool rr_set_state(uint32_t pid, proc_state_t state) {
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        if (proc_table[i].pid == pid &&
+            proc_table[i].state != PROC_UNUSED &&
+            proc_table[i].state != PROC_TERMINATED) {
+            if (state == PROC_WAITING_MEM || state == PROC_BLOCKED ||
+                state == PROC_TERMINATED) {
+                q_remove((int32_t)i);
+            }
+            proc_table[i].state = state;
+            if (state == PROC_READY && (int32_t)i != current_idx) {
+                q_push((int32_t)i);
+            }
+            return true;
+        }
+    }
+    return false;
 }

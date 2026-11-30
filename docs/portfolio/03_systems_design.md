@@ -38,13 +38,13 @@ The process scheduling algorithm used in CHiCKenOS is Round Robin (RR). The RR a
 ## 3.3 Memory Management (Fixed-Size Partitions)
 
 ### 3.3.1 Memory Partitioning
-The CHiCKenOS memory management system uses fixed-size memory partitions. The memory is divided into partitions of 64KB each, starting from `0x00100000`. The partitions are allocated to processes using the first-fit allocation algorithm.
+The CHiCKenOS memory management system uses fixed-size memory partitions. The memory pool starts at `0x00100000` and is divided into 100KB, 250KB, and 500KB partitions. The partitions can be allocated using first-fit, best-fit, or worst-fit selection.
 
 ### 3.3.2 Memory Allocation
 The memory allocation process in CHiCKenOS is as follows:
 
 1. **Initialization:** The memory management system initializes the partitions and allocates memory to processes.
-2. **Allocation:** The memory management system allocates memory to processes using the first-fit allocation algorithm. If a partition is available, it is allocated to the process. If no partition is available, the process is blocked.
+2. **Allocation:** The memory management system allocates memory to processes using the configured first-fit, best-fit, or worst-fit policy. If a suitable partition is unavailable, the request is placed in a bounded FIFO waiting set and the process enters `WAITING_MEM`.
 3. **Deallocation:** The memory management system deallocates memory from processes using the owner PID. The memory is freed and the partition is marked as free.
 
 ## 3.4 Deadlock Avoidance (Resource Allocation Graph)

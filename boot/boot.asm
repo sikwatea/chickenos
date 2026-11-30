@@ -4,6 +4,9 @@
 bits 16
 ORG 0x7C00
 
+KERNEL_SECTORS  EQU 32
+KERNEL_LOAD_SEG EQU 0x1000
+
 start:
     cli
     xor ax, ax

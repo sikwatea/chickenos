@@ -6,6 +6,9 @@ EXTERN __bss_start
 EXTERN __bss_end
 
 _start:
+
+    cli ;added
+
     mov edi, __bss_start
     mov ecx, __bss_end
     sub ecx, edi

@@ -97,12 +97,46 @@ void rag_release_all(uint32_t proc_id) {
 }
 
 void rag_dump_state(void) {
-    vga_print("[RAG] Resource Holders (0=P0, 1=P1, -1=FREE):\n");
+    vga_print("[RAG] Holders (-1=FREE):\n");
     for (uint32_t r = 0; r < MAX_RAG_RES; r++) {
         vga_print("  R");
         vga_print_int((int32_t)r);
-        vga_print(" -> ");
+        vga_print(" -> P");
         vga_print_int(res_holder[r]);
         vga_print("\n");
     }
+
+    vga_print("[RAG] Pending Requests (P -> R):\n");
+    for (uint32_t p = 0; p < MAX_RAG_PROCS; p++) {
+        for (uint32_t r = 0; r < MAX_RAG_RES; r++) {
+            if (adj[p][MAX_RAG_PROCS + r]) {
+                vga_print("  P");
+                vga_print_int((int32_t)p);
+                vga_print(" -> R");
+                vga_print_int((int32_t)r);
+                vga_print("\n");
+            }
+        }
+    }
+}
+
+bool rag_helper_request(uint32_t proc_slot, uint32_t res_id) {
+    if (proc_slot >= MAX_RAG_PROCS || res_id >= MAX_RAG_RES) {
+        return false;
+    }
+    return rag_request_resource(proc_slot, res_id);
+}
+
+void rag_helper_release(uint32_t proc_slot, uint32_t res_id) {
+    if (proc_slot >= MAX_RAG_PROCS || res_id >= MAX_RAG_RES) {
+        return;
+    }
+    rag_release_resource(proc_slot, res_id);
+}
+
+void rag_helper_on_process_exit(uint32_t proc_slot) {
+    if (proc_slot >= MAX_RAG_PROCS) {
+        return;
+    }
+    rag_release_all(proc_slot);
 }

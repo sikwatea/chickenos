@@ -20,7 +20,7 @@ The system architecture is designed to handle process scheduling, memory managem
 The system implements Round Robin (RR) process scheduling. Processes are managed using Process Control Blocks (PCBs) that store information such as process ID, name, state, burst time, and execution state. The scheduler uses a time quantum to manage process execution and handles preemption and tick progression.
 
 ### 3.3 Memory Management (Fixed-Size Partitions)
-Memory is managed using fixed-size partitions. The system allocates memory using the first-fit algorithm and deallocates memory by process ID. The memory pool is initialized at `0x00100000` and is divided into `4 × 64 KB` partitions.
+Memory is managed using fixed-size partitions. The system allocates memory using first-fit, best-fit, or worst-fit selection and deallocates memory by process ID. The memory pool is initialized at `0x00100000` and divided into 100KB, 250KB, and 500KB partitions.
 
 ### 3.4 Deadlock Avoidance (Resource Allocation Graph)
 Deadlock avoidance is managed using a Resource Allocation Graph (RAG). The system detects cycles in the RAG to prevent resource requests from causing deadlocks. The RAG is initialized and managed by the scheduler, ensuring that resource requests are handled in a safe manner.

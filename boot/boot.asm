@@ -36,6 +36,8 @@ start:
     int 0x13
     jc disk_error
 
+    mov si, msg_ok
+    call print_rm
     cli
     lgdt [gdt_descriptor]
     mov eax, cr0
@@ -69,6 +71,7 @@ print_rm:
 boot_drive: db 0
 msg_boot:   db "Booting CHiCKenOS...", 13, 10, 0
 msg_err:    db "Disk read error!", 13, 10, 0
+msg_ok: db "Kernel loaded, switching...", 13, 10, 0
 
 gdt_start:
     dq 0x0000000000000000

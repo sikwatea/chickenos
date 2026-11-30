@@ -10,6 +10,7 @@ typedef enum {
     PROC_READY,
     PROC_RUNNING,
     PROC_BLOCKED,
+    PROC_WAITING_MEM,
     PROC_TERMINATED
 } proc_state_t;
 
@@ -26,5 +27,6 @@ void rr_init(uint32_t time_quantum);
 int32_t rr_add_process(const char *name, uint32_t burst_ticks);
 void rr_tick(void);
 void rr_dump_table(void);
+bool rr_set_state(uint32_t pid, proc_state_t state);
 
 #endif

@@ -36,10 +36,11 @@ void kernel_main(void) {
     vga_set_color(0x0F);
 
     mem_init(0x00100000);
-    int32_t slot0 = mem_alloc_fixed(1, 32);
-    int32_t slot1 = mem_alloc_fixed(2, 64);
-    vga_print("Alloc P1(32KB)->slot "); vga_print_int(slot0); vga_print("\n");
-    vga_print("Alloc P2(64KB)->slot "); vga_print_int(slot1); vga_print("\n");
+    mem_set_fit(MEM_FIT_BEST);
+    int32_t slot0 = mem_alloc_fixed(1, 80);
+    int32_t slot1 = mem_alloc_fixed(2, 180);
+    vga_print("Alloc P1(80KB)->slot "); vga_print_int(slot0); vga_print("\n");
+    vga_print("Alloc P2(180KB)->slot "); vga_print_int(slot1); vga_print("\n");
 
     rr_init(2);
     rr_add_process("init", 3);

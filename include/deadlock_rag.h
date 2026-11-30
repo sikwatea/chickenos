@@ -13,4 +13,9 @@ void rag_release_all(uint32_t proc_id);
 bool rag_has_cycle(void);
 void rag_dump_state(void);
 
+/*helper functions to tie RAG & Scheduler together*/
+bool rag_helper_request(uint32_t proc_slot, uint32_t res_id);
+void rag_helper_release(uint32_t proc_slot, uint32_t res_id);
+void rag_helper_on_process_exit(uint32_t proc_slot);
+
 #endif

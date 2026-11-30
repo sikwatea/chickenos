@@ -49,7 +49,7 @@ This will remove the generated disk image and other build artifacts.
 | Kernel Load Address | `0x00010000` | `boot/boot.asm`, `linker.ld` | 32-bit kernel `.text.entry` base address (`64 KB`). |
 | Protected Mode Stack Top | `0x0009FC00` | `boot/boot.asm` | Initial `ESP` below Extended BIOS Data Area (EBDA). |
 | VGA Text Buffer | `0x000B8000` | `kernel/vga.c` | 80×25 memory-mapped color text console. |
-| Fixed Memory Pool Base | `0x00100000` | `kernel/kernel_main.c` | Start of `4 × 64 KB` fixed memory partitions (`1 MB`). |
+| Fixed Memory Pool Base | `0x00100000` | `kernel/kernel_main.c` | Start of 100KB, 250KB, and 500KB fixed memory partitions. |
 
 ## Documentation
 For detailed documentation and project specifications, refer to the `docs/portfolio` directory, which includes:

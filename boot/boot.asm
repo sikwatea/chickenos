@@ -24,17 +24,66 @@ start:
     or al, 2
     out 0x92, al
 
-    mov ah, 0x02
-    mov al, KERNEL_SECTORS
-    mov ch, 0x00
-    mov cl, 0x02
-    mov dh, 0x00
-    mov dl, [boot_drive]
-    mov bx, KERNEL_LOAD_SEG
-    mov es, bx
+   ; mov ah, 0x02
+   ; mov al, KERNEL_SECTORS
+   ; mov ch, 0x00
+   ; mov cl, 0x02
+   ; mov dh, 0x00
+   ; mov dl, [boot_drive]
+   ; mov bx, KERNEL_LOAD_SEG
+   ; mov es, bx
+   ; xor bx, bx
+
+    ;modified starting here
+    ; Set kernel destination address
+    mov ax, KERNEL_LOAD_SEG
+    mov es, ax
     xor bx, bx
+
+    ; Initial floppy position: cylinder 0, head 0, sector 2
+    mov byte [read_sector], 2
+    mov byte [read_head], 0
+    mov byte [read_cylinder], 0
+
+    mov word [sectors_left], KERNEL_SECTORS
+
+read_kernel:
+    mov ah, 0x02
+    mov al, 1
+    mov ch, [read_cylinder]
+    mov cl, [read_sector]
+    mov dh, [read_head]
+    mov dl, [boot_drive]
+
     int 0x13
     jc disk_error
+
+    ; Advance destination by 512 bytes
+    add bx, 512
+
+    ; Advance sector
+    inc byte [read_sector]
+    cmp byte [read_sector], 19
+    jb next_sector
+
+    ; Next head
+    mov byte [read_sector], 1
+    inc byte [read_head]
+    cmp byte [read_head], 2
+    jb next_sector
+
+    ; Next cylinder
+    mov byte [read_head], 0
+    inc byte [read_cylinder]
+
+next_sector:
+    dec word [sectors_left]
+    jnz read_kernel
+
+    ; modified till here 
+
+    ; int 0x13
+    ; jc disk_error
 
     mov si, msg_ok
     call print_rm
@@ -72,6 +121,11 @@ boot_drive: db 0
 msg_boot:   db "Booting CHiCKenOS...", 13, 10, 0
 msg_err:    db "Disk read error!", 13, 10, 0
 msg_ok: db "Kernel loaded, switching...", 13, 10, 0
+read_sector:   db 0 ;add
+read_head:     db 0 ;add
+read_cylinder: db 0 ;add
+sectors_left:  dw 0 ;add
+
 
 gdt_start:
     dq 0x0000000000000000
@@ -106,7 +160,8 @@ init_pm:
     mov fs, ax
     mov gs, ax
     mov esp, 0x0009FC00
-    jmp 0x00010000
+    mov eax, 0x00010000 ;add
+    jmp eax
 
 times 510 - ($ - $$) db 0
 dw 0xAA55

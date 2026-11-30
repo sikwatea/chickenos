@@ -4,7 +4,9 @@
 bits 16
 ORG 0x7C00
 
-KERNEL_SECTORS  EQU 32
+; increased kernel sector cap from 32 (16KB) to 64 (32KB)
+; changes for UI
+KERNEL_SECTORS  EQU 64
 KERNEL_LOAD_SEG EQU 0x1000
 
 start:
@@ -85,8 +87,14 @@ next_sector:
     ; int 0x13
     ; jc disk_error
 
-    ;mov si, msg_ok
+    mov si, msg_ok
     call print_rm
+
+    ; change text console to 80x50
+    mov ax, 0x1112
+    xor bl, bl
+    int 0x10
+
     cli
     lgdt [gdt_descriptor]
     mov eax, cr0
@@ -121,6 +129,11 @@ boot_drive: db 0
 msg_boot:   db "Booting CHiCKenOS...", 13, 10, 0
 msg_err:    db "Disk read error!", 13, 10, 0
 msg_ok: db "Kernel loaded, switching...", 13, 10, 0
+
+read_sector:    db 0
+read_head:      db 0
+read_cylinder:  db 0
+sectors_left:   dw 0
 
 gdt_start:
     dq 0x0000000000000000

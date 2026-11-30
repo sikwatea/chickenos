@@ -18,4 +18,7 @@ bool rag_helper_request(uint32_t proc_slot, uint32_t res_id);
 void rag_helper_release(uint32_t proc_slot, uint32_t res_id);
 void rag_helper_on_process_exit(uint32_t proc_slot);
 
+int32_t rag_get_holder(uint32_t res_id);
+bool    rag_is_waiting(uint32_t proc_id, uint32_t res_id);
+
 #endif

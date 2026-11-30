@@ -1,0 +1,305 @@
+#include "ui.h"
+#include "io.h"
+#include "scheduler.h"
+#include "memory.h"
+#include "deadlock_rag.h"
+
+static uint16_t shadow[UI_ROWS][UI_COLS];
+static volatile uint16_t *const vga_mem = (volatile uint16_t *)0x000B8000;
+
+/* Bounded scrolling state for Panel 5A (Shell) & Panel 5B (Audit Log) */
+typedef struct {
+    uint16_t r_top, r_bot;
+    uint16_t c_left, c_right;
+    uint16_t cur_r, cur_c;
+} scroll_box_t;
+
+static scroll_box_t shell_box = { 29, 48, 1, 38, 29, 1 };
+static scroll_box_t audit_box = { 29, 48, 41, 78, 29, 41 };
+
+#define GANTT_LEN 64
+static uint32_t gantt_ring[GANTT_LEN];
+static uint32_t gantt_count = 0;
+
+static inline uint16_t vga_entry(char c, uint8_t attr) {
+    return (uint16_t)(uint8_t)c | ((uint16_t)attr << 8);
+}
+
+static void draw_char_at(char c, uint16_t r, uint16_t c_idx, uint8_t attr) {
+    if (r < UI_ROWS && c_idx < UI_COLS) {
+        shadow[r][c_idx] = vga_entry(c, attr);
+    }
+}
+
+static void draw_str_at(const char *s, uint16_t r, uint16_t col, uint16_t max_col, uint8_t attr) {
+    while (*s && col <= max_col) {
+        draw_char_at(*s++, r, col++, attr);
+    }
+}
+
+static void draw_int_at(int32_t val, uint16_t r, uint16_t *col, uint16_t max_col, uint8_t attr) {
+    char buf[16];
+    int idx = 0;
+    if (val < 0) {
+        if (*col <= max_col) draw_char_at('-', r, (*col)++, attr);
+        val = -val;
+    }
+    if (val == 0) {
+        buf[idx++] = '0';
+    } else {
+        while (val > 0 && idx < 15) {
+            buf[idx++] = (char)('0' + (val % 10));
+            val /= 10;
+        }
+    }
+    while (idx > 0 && *col <= max_col) {
+        draw_char_at(buf[--idx], r, (*col)++, attr);
+    }
+}
+
+static void fill_rect(uint16_t r0, uint16_t r1, uint16_t c0, uint16_t c1, char ch, uint8_t attr) {
+    for (uint16_t r = r0; r <= r1; r++) {
+        for (uint16_t c = c0; c <= c1; c++) {
+            draw_char_at(ch, r, c, attr);
+        }
+    }
+}
+
+static void draw_hline(uint16_t r, uint16_t c0, uint16_t c1, uint8_t attr) {
+    for (uint16_t c = c0; c <= c1; c++) draw_char_at('-', r, c, attr);
+}
+
+static void box_scroll_up(scroll_box_t *b, uint8_t attr) {
+    for (uint16_t r = b->r_top; r < b->r_bot; r++) {
+        for (uint16_t c = b->c_left; c <= b->c_right; c++) {
+            shadow[r][c] = shadow[r + 1][c];
+        }
+    }
+    fill_rect(b->r_bot, b->r_bot, b->c_left, b->c_right, ' ', attr);
+}
+
+static void box_putchar(scroll_box_t *b, char ch, uint8_t attr) {
+    if (ch == '\n') {
+        b->cur_c = b->c_left;
+        if (b->cur_r < b->r_bot) b->cur_r++;
+        else box_scroll_up(b, attr);
+        return;
+    }
+    if (ch == '\b') {
+        if (b->cur_c > b->c_left) {
+            b->cur_c--;
+            draw_char_at(' ', b->cur_r, b->cur_c, attr);
+        }
+        return;
+    }
+    draw_char_at(ch, b->cur_r, b->cur_c, attr);
+    b->cur_c++;
+    if (b->cur_c > b->c_right) {
+        b->cur_c = b->c_left;
+        if (b->cur_r < b->r_bot) b->cur_r++;
+        else box_scroll_up(b, attr);
+    }
+}
+
+static void box_print(scroll_box_t *b, const char *s, uint8_t attr) {
+    while (*s) box_putchar(b, *s++, attr);
+}
+
+void ui_shell_putchar(char c, uint8_t color) { box_putchar(&shell_box, c, color); }
+void ui_shell_print(const char *s, uint8_t color) { box_print(&shell_box, s, color); }
+
+void ui_shell_clear(void) {
+    fill_rect(shell_box.r_top, shell_box.r_bot, shell_box.c_left, shell_box.c_right, ' ', 0x0F);
+    shell_box.cur_r = shell_box.r_top;
+    shell_box.cur_c = shell_box.c_left;
+}
+
+void ui_log_audit(const char *msg, uint8_t color) {
+    box_print(&audit_box, "> ", 0x08);
+    box_print(&audit_box, msg, color);
+    box_putchar(&audit_box, '\n', color);
+}
+
+void ui_gantt_push(uint32_t pid) {
+    if (gantt_count < GANTT_LEN) {
+        gantt_ring[gantt_count++] = pid;
+    } else {
+        for (uint32_t i = 1; i < GANTT_LEN; i++) gantt_ring[i - 1] = gantt_ring[i];
+        gantt_ring[GANTT_LEN - 1] = pid;
+    }
+}
+
+void ui_init(void) {
+    fill_rect(0, UI_ROWS - 1, 0, UI_COLS - 1, ' ', 0x07);
+
+    /* Static Panel Dividers & Titles */
+    draw_hline(2, 0, 79, 0x08);
+    draw_str_at("[1] PCB TABLE (PID Name   St  Part Burst QUsed)", 3, 1, 47, 0x0B);
+    draw_str_at("[3] FIXED PARTITIONS", 3, 50, 78, 0x0B);
+    for (uint16_t r = 3; r <= 17; r++) draw_char_at('|', r, 48, 0x08);
+
+    draw_hline(18, 0, 79, 0x08);
+    draw_str_at("[2] LIVE ROUND ROBIN GANTT TIMELINE", 19, 1, 78, 0x0B);
+
+    draw_hline(22, 0, 79, 0x08);
+    draw_str_at("[4] RESOURCE ALLOCATION GRAPH (RAG)", 23, 1, 78, 0x0B);
+
+    draw_hline(27, 0, 79, 0x08);
+    draw_str_at("[5A] INTERACTIVE SHELL", 28, 1, 38, 0x0E);
+    draw_str_at("[5B] KERNEL AUDIT & RAG LOG", 28, 41, 78, 0x0D);
+    for (uint16_t r = 28; r <= 48; r++) draw_char_at('|', r, 39, 0x08);
+    draw_hline(49, 0, 79, 0x08);
+
+    ui_flush();
+}
+
+void ui_flush(void) {
+    for (uint16_t r = 0; r < UI_ROWS; r++) {
+        for (uint16_t c = 0; c < UI_COLS; c++) {
+            vga_mem[r * UI_COLS + c] = shadow[r][c];
+        }
+    }
+}
+
+void ui_refresh_dashboard(uint32_t uptime_ticks) {
+    const pcb_t *procs = rr_get_procs();
+    const mem_partition_t *parts = mem_get_partitions();
+
+    /* Panel 0: Top Status Bar */
+    fill_rect(0, 1, 0, 79, ' ', 0x1F);
+    draw_str_at(" CHiCKenOS v0.2 | CpE 3106 Monitor", 0, 0, 40, 0x1E);
+    uint16_t col = 44;
+    draw_str_at("Up:", 0, col, 79, 0x1F); col += 3;
+    draw_int_at((int32_t)(uptime_ticks / 10), 0, &col, 79, 0x1B);
+    draw_str_at("s  Quantum:", 0, col, 79, 0x1F); col += 11;
+    draw_int_at((int32_t)rr_get_quantum(), 0, &col, 79, 0x1B);
+
+    uint32_t active = 0, used_kb = 0, total_kb = 0;
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        if (procs[i].state != PROC_UNUSED && procs[i].state != PROC_TERMINATED) active++;
+    }
+    for (uint32_t i = 0; i < NUM_PARTITIONS; i++) {
+        total_kb += parts[i].size_kb;
+        if (parts[i].occupied) used_kb += parts[i].allocated_kb;
+    }
+
+    col = 1;
+    draw_str_at("Active Procs: ", 1, col, 79, 0x1F); col += 14;
+    draw_int_at((int32_t)active, 1, &col, 79, 0x1A);
+    draw_str_at(" | Allocated RAM: ", 1, col, 79, 0x1F); col += 18;
+    draw_int_at((int32_t)used_kb, 1, &col, 79, 0x1A);
+    draw_char_at('/', 1, col++, 0x1F);
+    draw_int_at((int32_t)total_kb, 1, &col, 79, 0x1A);
+    draw_str_at(" KB", 1, col, 79, 0x1F);
+
+    /* Panel 1: PCB Table (Rows 5..12) */
+    fill_rect(5, 16, 1, 47, ' ', 0x07);
+    uint16_t row = 5;
+    for (uint32_t i = 0; i < MAX_PROCS && row <= 16; i++) {
+        if (procs[i].state == PROC_UNUSED) continue;
+        uint8_t st_attr = 0x07;
+        const char *st_str = "UNK";
+        if (procs[i].state == PROC_RUNNING)     { st_attr = 0x0A; st_str = "RUN"; }
+        else if (procs[i].state == PROC_READY)  { st_attr = 0x0F; st_str = "RDY"; }
+        else if (procs[i].state == PROC_BLOCKED){ st_attr = 0x0C; st_str = "BLK"; }
+        else if (procs[i].state == PROC_WAITING_MEM) { st_attr = 0x0E; st_str = "MEM"; }
+        else if (procs[i].state == PROC_TERMINATED)  { st_attr = 0x08; st_str = "END"; }
+
+        uint16_t c = 2;
+        draw_char_at('P', row, c++, 0x0F);
+        draw_int_at((int32_t)procs[i].pid, row, &c, 47, 0x0F);
+        draw_str_at(procs[i].name, row, 6, 13, 0x07);
+        draw_str_at(st_str, row, 15, 18, st_attr);
+
+        int32_t part_id = -1;
+        for (uint32_t p = 0; p < NUM_PARTITIONS; p++) {
+            if (parts[p].occupied && parts[p].owner_pid == procs[i].pid) part_id = (int32_t)p;
+        }
+        c = 20;
+        if (part_id >= 0) draw_int_at(part_id, row, &c, 47, 0x0B);
+        else draw_char_at('-', row, c, 0x08);
+
+        c = 25; draw_int_at((int32_t)procs[i].burst_remaining, row, &c, 47, 0x07);
+        c = 31; draw_int_at((int32_t)procs[i].quantum_used, row, &c, 47, 0x07);
+        row++;
+    }
+
+    /* Panel 3: Fixed Memory Partitions (Rows 5..16, Cols 50..78) */
+    fill_rect(5, 16, 50, 78, ' ', 0x07);
+    for (uint32_t i = 0; i < NUM_PARTITIONS; i++) {
+        uint16_t r_hdr = (uint16_t)(5 + i * 4);
+        uint16_t r_bar = (uint16_t)(r_hdr + 1);
+        uint16_t c = 50;
+        draw_str_at("Slot ", r_hdr, c, 78, 0x0F); c += 5;
+        draw_int_at((int32_t)parts[i].id, r_hdr, &c, 78, 0x0F);
+        draw_str_at(" [", r_hdr, c, 78, 0x07); c += 2;
+        draw_int_at((int32_t)parts[i].size_kb, r_hdr, &c, 78, 0x0B);
+        draw_str_at("KB]: ", r_hdr, c, 78, 0x07); c += 5;
+
+        if (parts[i].occupied) {
+            draw_char_at('P', r_hdr, c++, 0x0A);
+            draw_int_at((int32_t)parts[i].owner_pid, r_hdr, &c, 78, 0x0A);
+        } else {
+            draw_str_at("FREE", r_hdr, c, 78, 0x08);
+        }
+
+        /* 16-char ASCII utilization bar */
+        uint32_t filled = parts[i].occupied
+            ? (parts[i].allocated_kb * 16) / parts[i].size_kb
+            : 0;
+        draw_char_at('[', r_bar, 50, 0x07);
+        for (uint32_t b = 0; b < 16; b++) {
+            draw_char_at(b < filled ? '#' : '.', r_bar, (uint16_t)(51 + b),
+                         b < filled ? 0x0A : 0x08);
+        }
+        draw_char_at(']', r_bar, 67, 0x07);
+        if (parts[i].occupied) {
+            uint16_t fc = 69;
+            draw_str_at("F:", r_bar, fc, 78, 0x0E); fc += 2;
+            draw_int_at((int32_t)(parts[i].size_kb - parts[i].allocated_kb), r_bar, &fc, 78, 0x0E);
+            draw_char_at('K', r_bar, fc, 0x0E);
+        }
+    }
+
+    /* Panel 2: Scrolling Round Robin Gantt Chart (Row 20) */
+    fill_rect(20, 20, 1, 78, ' ', 0x07);
+    uint16_t gc = 1;
+    uint32_t start = (gantt_count > 18) ? (gantt_count - 18) : 0;
+    for (uint32_t i = start; i < gantt_count && gc + 4 <= 78; i++) {
+        uint8_t tag_attr = (uint8_t)(0x09 + (gantt_ring[i] % 6));
+        draw_str_at("[P", 20, gc, 78, tag_attr); gc += 2;
+        draw_int_at((int32_t)gantt_ring[i], 20, &gc, 78, tag_attr);
+        draw_char_at(']', 20, gc++, 0x07);
+    }
+
+    /* Panel 4: Resource Allocation Graph Status & Edges (Rows 24..26) */
+    fill_rect(24, 26, 1, 78, ' ', 0x07);
+    bool cycle = rag_has_cycle();
+    if (cycle) {
+        draw_str_at("[RAG ALERT: CYCLE DETECTED]", 24, 1, 40, 0x4F);
+    } else {
+        draw_str_at("[RAG STATUS: SAFE - NO CYCLES]", 24, 1, 40, 0x20);
+    }
+
+    uint16_t ec = 1;
+    draw_str_at("Edges: ", 25, ec, 78, 0x0F); ec += 7;
+    for (uint32_t r = 0; r < MAX_RAG_RES && ec + 7 <= 78; r++) {
+        int32_t holder = rag_get_holder(r);
+        if (holder >= 0) {
+            draw_char_at('R', 25, ec++, 0x0A);
+            draw_int_at((int32_t)r, 25, &ec, 78, 0x0A);
+            draw_str_at("->P", 25, ec, 78, 0x07); ec += 3;
+            draw_int_at(holder, 25, &ec, 78, 0x0A);
+            draw_char_at(' ', 25, ec++, 0x07);
+        }
+        for (uint32_t p = 0; p < MAX_RAG_PROCS && ec + 7 <= 78; p++) {
+            if (rag_is_waiting(p, r)) {
+                draw_char_at('P', 25, ec++, 0x0C);
+                draw_int_at((int32_t)p, 25, &ec, 78, 0x0C);
+                draw_str_at("->R", 25, ec, 78, 0x07); ec += 3;
+                draw_int_at((int32_t)r, 25, &ec, 78, 0x0C);
+                draw_char_at(' ', 25, ec++, 0x07);
+            }
+        }
+    }
+}

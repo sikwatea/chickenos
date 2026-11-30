@@ -179,3 +179,33 @@ bool rr_set_state(uint32_t pid, proc_state_t state) {
     }
     return false;
 }
+
+const pcb_t *rr_get_procs(void) {
+    return proc_table;
+}
+
+uint32_t rr_get_quantum(void) {
+    return time_quantum;
+}
+
+void rr_set_quantum(uint32_t q) {
+    if (q > 0) {
+        time_quantum = q;
+    }
+}
+
+uint32_t rr_get_current_pid(void) {
+    if (current_idx >= 0 && current_idx < MAX_PROCS) {
+        return proc_table[current_idx].pid;
+    }
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        if (proc_table[i].state == PROC_RUNNING) {
+            return proc_table[i].pid;
+        }
+    }
+    return 0;
+}
+
+bool rr_kill_process(uint32_t pid) {
+    return rr_set_state(pid, PROC_TERMINATED);
+}

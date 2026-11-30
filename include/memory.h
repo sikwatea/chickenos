@@ -46,4 +46,6 @@ bool mem_is_waiting(uint32_t pid);
 uint32_t mem_waiting_count(void);
 void mem_dump_partitions(void);
 
+const mem_partition_t *mem_get_partitions(void);
+
 #endif

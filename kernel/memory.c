@@ -191,3 +191,7 @@ void mem_dump_partitions(void) {
     vga_print_int((int32_t)waiting_count);
     vga_print("\n");
 }
+
+const mem_partition_t *mem_get_partitions(void) {
+    return partitions;
+}

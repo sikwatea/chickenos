@@ -140,3 +140,13 @@ void rag_helper_on_process_exit(uint32_t proc_slot) {
     }
     rag_release_all(proc_slot);
 }
+
+int32_t rag_get_holder(uint32_t res_id) {
+    if (res_id >= MAX_RAG_RES) return -1;
+    return res_holder[res_id];
+}
+
+bool rag_is_waiting(uint32_t proc_id, uint32_t res_id) {
+    if (proc_id >= MAX_RAG_PROCS || res_id >= MAX_RAG_RES) return false;
+    return adj[proc_id][MAX_RAG_PROCS + res_id];
+}

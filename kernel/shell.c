@@ -61,11 +61,11 @@ static void cmd_spawn(const char *args) {
         ui_shell_print("Spawned PID ", 0x0A);
         print_uint((uint32_t)pid, 0x0F);
         ui_shell_print("\n", 0x0F);
-        ui_log_audit("ALLOC OK -> fixed partition", 0x0A);
+        ui_log_audit("ALLOC OK -> Egg placed in Nest", 0x0A);
     } else {
         rr_kill_process((uint32_t)pid);
-        ui_shell_print("OOM: no partition fits\n", 0x0C);
-        ui_log_audit("MEM REJECT: no fitting slot", 0x0C);
+        ui_shell_print("OOM: no nest fits this egg\n", 0x0C);
+        ui_log_audit("MEM REJECT: no fitting nest", 0x0C);
     }
 }
 
@@ -86,7 +86,7 @@ static void cmd_kill(const char *args) {
         ui_shell_print("Terminated PID ", 0x0E);
         print_uint(pid, 0x0F);
         ui_shell_print("\n", 0x0E);
-        ui_log_audit("KILL: freed RAM & RAG locks", 0x0E);
+        ui_log_audit("KILL: Freed nest & RAG locks", 0x0E);
     } else {
         ui_shell_print("PID not found\n", 0x0C);
     }
@@ -231,7 +231,14 @@ static void execute_command(const char *line) {
     if (k_strcmp(cmd, "help") == 0) {
         ui_shell_print("spawn <n> <kb> | kill <pid>\n", 0x0F);
         ui_shell_print("quantum <t> | deadlock_test\n", 0x0F);
-        ui_shell_print("mem_stress | demo <1|2|3> | clear\n", 0x0F);
+        ui_shell_print("mem_stress | demo <1|2|3>\n", 0x0F);
+        ui_shell_print("cluck | peck | clear\n", 0x0E);
+    } else if (k_strcmp(cmd, "cluck") == 0) {
+        ui_shell_print("Bawk! The flock is healthy.\n", 0x0E);
+        ui_log_audit("CLUCK: Farmer checked the coop", 0x0E);
+    } else if (k_strcmp(cmd, "peck") == 0) {
+        ui_shell_print("Peck peck! Turning grains into\n", 0x0A);
+        ui_shell_print("CPU ticks via Round Robin.\n", 0x07);
     } else if (k_strcmp(cmd, "spawn") == 0) {
         cmd_spawn(rest);
     } else if (k_strcmp(cmd, "kill") == 0) {
@@ -253,7 +260,10 @@ static void execute_command(const char *line) {
 
 void shell_init(void) {
     cmd_len = 0;
-    ui_shell_print("Type 'help' for commands.\n", 0x07);
+    ui_shell_print("   __\n", 0x0E);
+    ui_shell_print(" <(o )__  CHiCKenOS v0.2\n", 0x0E);
+    ui_shell_print("  ( ._>/  RR | Coop | RAG\n", 0x07);
+    ui_shell_print("   '--'   Type 'help'\n", 0x08);
     print_prompt();
 }
 

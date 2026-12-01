@@ -168,21 +168,21 @@ void ui_init(void) {
     ui_apply_palette();
     fill_rect(0, UI_ROWS - 1, 0, UI_COLS - 1, ' ', 0x07);
 
-    /* Static Panel Dividers & Titles */
+    /* Static Panel Dividers & Themed Technical Titles */
     draw_hline(2, 0, 79, 0x08);
-    draw_str_at("[1] PCB TABLE (PID Name   St  Part Burst QUsed)", 3, 1, 47, 0x0B);
-    draw_str_at("[3] FIXED PARTITIONS", 3, 50, 78, 0x0B);
+    draw_str_at("[1] FLOCK PCB (PID Name   St Nest Pecks QUsed)", 3, 1, 47, 0x0B);
+    draw_str_at("[3] THE COOP: PARTITIONS", 3, 50, 78, 0x0B);
     for (uint16_t r = 3; r <= 17; r++) draw_char_at('|', r, 48, 0x08);
 
     draw_hline(18, 0, 79, 0x08);
-    draw_str_at("[2] LIVE ROUND ROBIN GANTT TIMELINE", 19, 1, 78, 0x0B);
+    draw_str_at("[2] FEEDING LINE: ROUND ROBIN GANTT TIMELINE", 19, 1, 78, 0x0B);
 
     draw_hline(22, 0, 79, 0x08);
-    draw_str_at("[4] RESOURCE ALLOCATION GRAPH (RAG)", 23, 1, 78, 0x0B);
+    draw_str_at("[4] FOX GUARD: RESOURCE ALLOCATION GRAPH (RAG)", 23, 1, 78, 0x0B);
 
     draw_hline(27, 0, 79, 0x08);
-    draw_str_at("[5A] INTERACTIVE SHELL", 28, 1, 38, 0x0E);
-    draw_str_at("[5B] KERNEL AUDIT & RAG LOG", 28, 41, 78, 0x0D);
+    draw_str_at("[5A] COOP SHELL", 28, 1, 38, 0x0E);
+    draw_str_at("[5B] FARMER'S AUDIT & RAG LOG", 28, 41, 78, 0x0D);
     for (uint16_t r = 28; r <= 48; r++) draw_char_at('|', r, 39, 0x08);
     draw_hline(49, 0, 79, 0x08);
 
@@ -201,9 +201,9 @@ void ui_refresh_dashboard(uint32_t uptime_ticks) {
     const pcb_t *procs = rr_get_procs();
     const mem_partition_t *parts = mem_get_partitions();
 
-    /* Panel 0: Top Status Bar (#774f20 bg, #ffffff labels, #e6b05b highlights) */
+    /* Panel 0: Top Status Bar */
     fill_rect(0, 1, 0, 79, ' ', 0x6F);
-    draw_str_at(" CHiCKenOS v0.2 | CpE 3106 Monitor", 0, 0, 40, 0x6E);
+    draw_str_at(" CHiCKenOS v0.2 | Flock & Coop Monitor", 0, 0, 41, 0x6E);
     uint16_t col = 44;
     draw_str_at("Up:", 0, col, 79, 0x6F); col += 3;
     draw_int_at((int32_t)(uptime_ticks / 10), 0, &col, 79, 0x6E);
@@ -260,13 +260,13 @@ void ui_refresh_dashboard(uint32_t uptime_ticks) {
         row++;
     }
 
-    /* Panel 3: Fixed Memory Partitions (Rows 5..16, Cols 50..78) */
+    /* Panel 3: The Coop — Fixed Memory Partitions (Rows 5..16, Cols 50..78) */
     fill_rect(5, 16, 50, 78, ' ', 0x07);
     for (uint32_t i = 0; i < NUM_PARTITIONS; i++) {
         uint16_t r_hdr = (uint16_t)(5 + i * 4);
         uint16_t r_bar = (uint16_t)(r_hdr + 1);
         uint16_t c = 50;
-        draw_str_at("Slot ", r_hdr, c, 78, 0x0F); c += 5;
+        draw_str_at("Nest ", r_hdr, c, 78, 0x0F); c += 5;
         draw_int_at((int32_t)parts[i].id, r_hdr, &c, 78, 0x0F);
         draw_str_at(" [", r_hdr, c, 78, 0x07); c += 2;
         draw_int_at((int32_t)parts[i].size_kb, r_hdr, &c, 78, 0x0B);
@@ -276,7 +276,7 @@ void ui_refresh_dashboard(uint32_t uptime_ticks) {
             draw_char_at('P', r_hdr, c++, 0x0A);
             draw_int_at((int32_t)parts[i].owner_pid, r_hdr, &c, 78, 0x0A);
         } else {
-            draw_str_at("FREE", r_hdr, c, 78, 0x08);
+            draw_str_at("EMPTY", r_hdr, c, 78, 0x08);
         }
 
         /* 16-char ASCII utilization bar */

@@ -126,7 +126,7 @@ print_rm:
     ret
 
 boot_drive: db 0
-msg_boot:   db "Booting CHiCKenOS...", 13, 10, 0
+msg_boot:   db "CHiCKenOS is hatching...", 13, 10, 0
 msg_err:    db "Disk read error!", 13, 10, 0
 msg_ok: db "Kernel loaded, switching...", 13, 10, 0
 

@@ -207,5 +207,15 @@ uint32_t rr_get_current_pid(void) {
 }
 
 bool rr_kill_process(uint32_t pid) {
-    return rr_set_state(pid, PROC_TERMINATED);
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        if (proc_table[i].pid == pid && proc_table[i].state != PROC_UNUSED) {
+            proc_table[i].state = PROC_TERMINATED;
+            proc_table[i].burst_remaining = 0;
+            if (current_idx == (int32_t)i) {
+                current_idx = -1;
+            }
+            return true;
+        }
+    }
+    return false;
 }

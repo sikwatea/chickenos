@@ -23,6 +23,22 @@ static const char *next_arg(const char *s, char *out, uint32_t max_len) {
     return s;
 }
 
+static void print_uint(uint32_t val, uint8_t color) {
+    char buf[12];
+    int i = 0;
+    if (val == 0) {
+        ui_shell_putchar('0', color);
+        return;
+    }
+    while (val > 0 && i < 11) {
+        buf[i++] = (char)('0' + (val % 10));
+        val /= 10;
+    }
+    while (i > 0) {
+        ui_shell_putchar(buf[--i], color);
+    }
+}
+
 static void cmd_spawn(const char *args) {
     char name[16], size_str[16];
     args = next_arg(args, name, sizeof(name));
@@ -43,8 +59,7 @@ static void cmd_spawn(const char *args) {
     int32_t slot = mem_alloc_fixed((uint32_t)pid, size_kb);
     if (slot >= 0) {
         ui_shell_print("Spawned PID ", 0x0A);
-        char num[4] = { (char)('0' + (pid % 10)), '\0', 0, 0 };
-        ui_shell_print(num, 0x0F);
+        print_uint((uint32_t)pid, 0x0F);
         ui_shell_print("\n", 0x0F);
         ui_log_audit("ALLOC OK -> fixed partition", 0x0A);
     } else {
@@ -62,11 +77,15 @@ static void cmd_kill(const char *args) {
         return;
     }
     uint32_t pid = (uint32_t)k_atoi(pid_str);
-    if (rr_kill_process(pid)) {
-        mem_free_by_pid(pid);
+    bool killed_pcb = rr_kill_process(pid);
+    bool freed_mem  = mem_free_by_pid(pid);
+
+    if (killed_pcb || freed_mem) {
         mem_try_admit_waiting();
         if (pid < MAX_RAG_PROCS) rag_helper_on_process_exit(pid);
-        ui_shell_print("Terminated PID\n", 0x0E);
+        ui_shell_print("Terminated PID ", 0x0E);
+        print_uint(pid, 0x0F);
+        ui_shell_print("\n", 0x0E);
         ui_log_audit("KILL: freed RAM & RAG locks", 0x0E);
     } else {
         ui_shell_print("PID not found\n", 0x0C);
@@ -88,14 +107,34 @@ static void cmd_quantum(const char *args) {
 
 static void cmd_deadlock_test(void) {
     rag_init();
-    ui_log_audit("RAG Test: P0->R0, P1->R1", 0x0B);
-    rag_helper_request(0, 0);
-    rag_helper_request(1, 1);
-    rag_helper_request(0, 1); /* P0 waits on R1 (safe) */
-    bool ok = rag_helper_request(1, 0); /* P1 requests R0 -> cycle! */
-    if (!ok) {
-        ui_shell_print("Cycle blocked! Deadlock avoided.\n", 0x0A);
-        ui_log_audit("RAG BLOCKED P1->R0 (cycle)", 0x0C);
+    ui_shell_print("--- RAG Deadlock Avoidance ---\n", 0x0E);
+    ui_log_audit("RAG Test: Reset graph (SAFE)", 0x0B);
+
+    bool ok1 = rag_helper_request(0, 0);
+    if (ok1) {
+        ui_shell_print("1. P0 req R0 -> HELD (R0->P0)\n", 0x0A);
+        ui_log_audit("1. R0 assigned to P0", 0x0A);
+    }
+
+    bool ok2 = rag_helper_request(1, 1);
+    if (ok2) {
+        ui_shell_print("2. P1 req R1 -> HELD (R1->P1)\n", 0x0A);
+        ui_log_audit("2. R1 assigned to P1", 0x0A);
+    }
+
+    bool ok3 = rag_helper_request(0, 1);
+    if (ok3) {
+        ui_shell_print("3. P0 req R1 -> WAIT (P0->R1)\n", 0x0E);
+        ui_shell_print("   Graph state: SAFE (no cycle)\n", 0x07);
+        ui_log_audit("3. P0 waiting on R1 (SAFE)", 0x0E);
+    }
+
+    bool ok4 = rag_helper_request(1, 0);
+    if (!ok4) {
+        ui_shell_print("4. P1 req R0 -> CYCLE DETECTED!\n", 0x0C);
+        ui_shell_print("   Path: P1->R0->P0->R1->P1\n", 0x0C);
+        ui_shell_print("   Action: Request DENIED (SAFE)\n", 0x0F);
+        ui_log_audit("4. BLOCKED P1->R0 (cycle)", 0x0C);
     }
 }
 
@@ -107,6 +146,83 @@ static void cmd_mem_stress(void) {
     cmd_spawn("oom4 90");    /* Exhausts all 3 partitions -> rejected */
 }
 
+static void reset_demo_env(uint32_t quantum) {
+    mem_init(0x00100000);
+    mem_set_fit(MEM_FIT_BEST);
+    rr_init(quantum);
+    rag_init();
+}
+
+/* Demo 1: Internal fragmentation, OOM rejection, and 2-process RAG cycle */
+static void run_demo_1(void) {
+    reset_demo_env(2);
+    ui_shell_print("=== DEMO 1: Frag & 2-Proc RAG ===\n", 0x0E);
+    ui_log_audit("DEMO 1: Frag & 2-Proc RAG", 0x0B);
+    cmd_mem_stress();
+    cmd_deadlock_test();
+}
+
+/* Demo 2: High-frequency Round Robin (Q=1) and tight Best-Fit allocation */
+static void run_demo_2(void) {
+    reset_demo_env(1);
+    ui_shell_print("=== DEMO 2: Fast RR & Tight Fit ===\n", 0x0E);
+    ui_log_audit("DEMO 2: Q=1 & Tight Best-Fit", 0x0B);
+
+    cmd_spawn("render 90");   /* Slot 0 (100KB) -> 10KB frag */
+    cmd_spawn("solver 230");  /* Slot 1 (250KB) -> 20KB frag */
+    cmd_spawn("db_eng 475");  /* Slot 2 (500KB) -> 25KB frag */
+
+    ui_shell_print("Q=1 active: watch rapid Gantt!\n", 0x07);
+}
+
+/* Demo 3: Transitive 3-process, 3-resource RAG chain & cycle interception */
+static void run_demo_3(void) {
+    reset_demo_env(2);
+    ui_shell_print("=== DEMO 3: 3-Hop RAG Chain ===\n", 0x0E);
+    ui_log_audit("DEMO 3: 3-Way RAG Chain Test", 0x0B);
+
+    /* Populate 3 active processes alongside the 3 RAG nodes */
+    cmd_spawn("nodeA 64");
+    cmd_spawn("nodeB 128");
+    cmd_spawn("nodeC 256");
+
+    rag_helper_request(0, 0); /* R0 -> P0 */
+    rag_helper_request(1, 1); /* R1 -> P1 */
+    rag_helper_request(2, 2); /* R2 -> P2 */
+    ui_shell_print("1. P0->R0, P1->R1, P2->R2 (HELD)\n", 0x0A);
+    ui_log_audit("1. R0->P0, R1->P1, R2->P2 held", 0x0A);
+
+    rag_helper_request(0, 1); /* P0 waits on R1 */
+    rag_helper_request(1, 2); /* P1 waits on R2 */
+    ui_shell_print("2. P0 req R1 -> WAIT (P0->R1)\n", 0x0E);
+    ui_shell_print("3. P1 req R2 -> WAIT (P1->R2)\n", 0x0E);
+    ui_shell_print("   State: SAFE (no cycle yet)\n", 0x07);
+    ui_log_audit("2. P0->R1 & P1->R2 waiting", 0x0E);
+
+    bool ok = rag_helper_request(2, 0); /* P2 -> R0 closes 3-hop cycle */
+    if (!ok) {
+        ui_shell_print("4. P2 req R0 -> CYCLE DETECTED!\n", 0x0C);
+        ui_shell_print("   P2->R0->P0->R1->P1->R2->P2\n", 0x0C);
+        ui_shell_print("   Action: DENIED (Deadlock safe)\n", 0x0F);
+        ui_log_audit("3. BLOCKED P2->R0 (3-hop cycle)", 0x0C);
+    }
+}
+
+static void cmd_demo(const char *args) {
+    char num_str[16];
+    next_arg(args, num_str, sizeof(num_str));
+
+    if (num_str[0] == '\0' || k_strcmp(num_str, "1") == 0) {
+        run_demo_1();
+    } else if (k_strcmp(num_str, "2") == 0) {
+        run_demo_2();
+    } else if (k_strcmp(num_str, "3") == 0) {
+        run_demo_3();
+    } else {
+        ui_shell_print("Usage: demo [1|2|3]\n", 0x0C);
+    }
+}
+
 static void execute_command(const char *line) {
     char cmd[24];
     const char *rest = next_arg(line, cmd, sizeof(cmd));
@@ -115,7 +231,7 @@ static void execute_command(const char *line) {
     if (k_strcmp(cmd, "help") == 0) {
         ui_shell_print("spawn <n> <kb> | kill <pid>\n", 0x0F);
         ui_shell_print("quantum <t> | deadlock_test\n", 0x0F);
-        ui_shell_print("mem_stress | demo | clear\n", 0x0F);
+        ui_shell_print("mem_stress | demo <1|2|3> | clear\n", 0x0F);
     } else if (k_strcmp(cmd, "spawn") == 0) {
         cmd_spawn(rest);
     } else if (k_strcmp(cmd, "kill") == 0) {
@@ -127,7 +243,7 @@ static void execute_command(const char *line) {
     } else if (k_strcmp(cmd, "mem_stress") == 0) {
         cmd_mem_stress();
     } else if (k_strcmp(cmd, "demo") == 0) {
-        shell_run_demo_sequence();
+        cmd_demo(rest);
     } else if (k_strcmp(cmd, "clear") == 0) {
         ui_shell_clear();
     } else {
@@ -160,7 +276,5 @@ void shell_handle_char(char c) {
 }
 
 void shell_run_demo_sequence(void) {
-    ui_log_audit("Running scripted demo...", 0x0B);
-    cmd_mem_stress();
-    cmd_deadlock_test();
+    cmd_demo("1");
 }

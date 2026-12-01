@@ -25,6 +25,41 @@ static inline uint16_t vga_entry(char c, uint8_t attr) {
     return (uint16_t)(uint8_t)c | ((uint16_t)attr << 8);
 }
 
+// chicken color palette (16 colors) for VGA text mode
+static void vga_set_dac_entry(uint8_t idx, uint8_t r8, uint8_t g8, uint8_t b8) {
+    outb(0x3C8, idx);
+    outb(0x3C9, r8 >> 2);
+    outb(0x3C9, g8 >> 2);
+    outb(0x3C9, b8 >> 2);
+}
+
+static void ui_apply_palette(void) {
+    /* Map text attributes 0x0..0xF 1:1 to DAC registers 0..15 */
+    (void)inb(0x3DA);
+    for (uint8_t i = 0; i < 16; i++) {
+        outb(0x3C0, i);
+        outb(0x3C0, i);
+    }
+    outb(0x3C0, 0x20); /* Re-enable display output */
+
+    vga_set_dac_entry(0x0, 0x00, 0x00, 0x00); /* Black background */
+    vga_set_dac_entry(0x1, 0x77, 0x4f, 0x20); /* #774f20 Darker Brown */
+    vga_set_dac_entry(0x2, 0xd3, 0xb2, 0x82); /* #d3b282 Beige (SAFE banner bg) */
+    vga_set_dac_entry(0x3, 0xd0, 0x79, 0x53); /* #d07953 Orangey Pop */
+    vga_set_dac_entry(0x4, 0x8b, 0x3e, 0x28); /* #8b3e28 Dark Orange (ALERT bg) */
+    vga_set_dac_entry(0x5, 0xe6, 0xb0, 0x5b); /* #e6b05b Yellowish */
+    vga_set_dac_entry(0x6, 0x77, 0x4f, 0x20); /* #774f20 Darker Brown (Top bar bg) */
+    vga_set_dac_entry(0x7, 0xd3, 0xb2, 0x82); /* #d3b282 Beige (Anchor body text) */
+    vga_set_dac_entry(0x8, 0x77, 0x4f, 0x20); /* #774f20 Darker Brown (Borders/muted) */
+    vga_set_dac_entry(0x9, 0xd3, 0xb2, 0x82); /* #d3b282 Beige (Gantt) */
+    vga_set_dac_entry(0xA, 0xd3, 0xb2, 0x82); /* #d3b282 Beige (Anchor active/OK) */
+    vga_set_dac_entry(0xB, 0xd0, 0x79, 0x53); /* #d07953 Orangey (Pop headers/specs) */
+    vga_set_dac_entry(0xC, 0x8b, 0x3e, 0x28); /* #8b3e28 Dark Orange (Errors/Blocked) */
+    vga_set_dac_entry(0xD, 0xd0, 0x79, 0x53); /* #d07953 Orangey (Audit header) */
+    vga_set_dac_entry(0xE, 0xe6, 0xb0, 0x5b); /* #e6b05b Yellowish (Title/Frag/Warn) */
+    vga_set_dac_entry(0xF, 0xff, 0xff, 0xff); /* #ffffff Crisp White */
+}
+
 static void draw_char_at(char c, uint16_t r, uint16_t c_idx, uint8_t attr) {
     if (r < UI_ROWS && c_idx < UI_COLS) {
         shadow[r][c_idx] = vga_entry(c, attr);
@@ -130,6 +165,7 @@ void ui_gantt_push(uint32_t pid) {
 }
 
 void ui_init(void) {
+    ui_apply_palette();
     fill_rect(0, UI_ROWS - 1, 0, UI_COLS - 1, ' ', 0x07);
 
     /* Static Panel Dividers & Titles */
@@ -165,14 +201,14 @@ void ui_refresh_dashboard(uint32_t uptime_ticks) {
     const pcb_t *procs = rr_get_procs();
     const mem_partition_t *parts = mem_get_partitions();
 
-    /* Panel 0: Top Status Bar */
-    fill_rect(0, 1, 0, 79, ' ', 0x1F);
-    draw_str_at(" CHiCKenOS v0.2 | CpE 3106 Monitor", 0, 0, 40, 0x1E);
+    /* Panel 0: Top Status Bar (#774f20 bg, #ffffff labels, #e6b05b highlights) */
+    fill_rect(0, 1, 0, 79, ' ', 0x6F);
+    draw_str_at(" CHiCKenOS v0.2 | CpE 3106 Monitor", 0, 0, 40, 0x6E);
     uint16_t col = 44;
-    draw_str_at("Up:", 0, col, 79, 0x1F); col += 3;
-    draw_int_at((int32_t)(uptime_ticks / 10), 0, &col, 79, 0x1B);
-    draw_str_at("s  Quantum:", 0, col, 79, 0x1F); col += 11;
-    draw_int_at((int32_t)rr_get_quantum(), 0, &col, 79, 0x1B);
+    draw_str_at("Up:", 0, col, 79, 0x6F); col += 3;
+    draw_int_at((int32_t)(uptime_ticks / 10), 0, &col, 79, 0x6E);
+    draw_str_at("s  Quantum:", 0, col, 79, 0x6F); col += 11;
+    draw_int_at((int32_t)rr_get_quantum(), 0, &col, 79, 0x6E);
 
     uint32_t active = 0, used_kb = 0, total_kb = 0;
     for (uint32_t i = 0; i < MAX_PROCS; i++) {
@@ -184,13 +220,13 @@ void ui_refresh_dashboard(uint32_t uptime_ticks) {
     }
 
     col = 1;
-    draw_str_at("Active Procs: ", 1, col, 79, 0x1F); col += 14;
-    draw_int_at((int32_t)active, 1, &col, 79, 0x1A);
-    draw_str_at(" | Allocated RAM: ", 1, col, 79, 0x1F); col += 18;
-    draw_int_at((int32_t)used_kb, 1, &col, 79, 0x1A);
-    draw_char_at('/', 1, col++, 0x1F);
-    draw_int_at((int32_t)total_kb, 1, &col, 79, 0x1A);
-    draw_str_at(" KB", 1, col, 79, 0x1F);
+    draw_str_at("Active Procs: ", 1, col, 79, 0x6F); col += 14;
+    draw_int_at((int32_t)active, 1, &col, 79, 0x6E);
+    draw_str_at(" | Allocated RAM: ", 1, col, 79, 0x6F); col += 18;
+    draw_int_at((int32_t)used_kb, 1, &col, 79, 0x6E);
+    draw_char_at('/', 1, col++, 0x6F);
+    draw_int_at((int32_t)total_kb, 1, &col, 79, 0x6E);
+    draw_str_at(" KB", 1, col, 79, 0x6F);
 
     /* Panel 1: PCB Table (Rows 5..12) */
     fill_rect(5, 16, 1, 47, ' ', 0x07);

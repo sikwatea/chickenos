@@ -34,7 +34,10 @@ void kernel_main(void) {
             ticks++;
             if (ticks % 3 == 0) {
                 rr_tick();
-                ui_gantt_push(rr_get_current_pid());
+                uint32_t cur = rr_get_current_pid();
+                if (cur > 0) {
+                    ui_gantt_push(cur);
+                }
             }
             dirty = true;
         }

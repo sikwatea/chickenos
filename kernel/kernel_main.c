@@ -1,53 +1,79 @@
-#include "vga.h"
+#include "io.h"
+#include "ui.h"
+#include "shell.h"
+#include "process.h"
 #include "scheduler.h"
 #include "memory.h"
 #include "deadlock_rag.h"
 
-void kernel_main(void) {
-    vga_clear(0x07);
-    vga_set_color(0x0E);
-    vga_print("=== CHiCKenOS v0.1 (CpE 3106 - USC) ===\n");
-    vga_set_color(0x0F);
+/* Program PIT Channel 0 in rate generator mode (1193182 Hz) */
+static uint16_t last_pit = 0;
+static uint32_t accum_cycles = 0;
 
-    mem_init(0x00100000);
-    mem_set_fit(MEM_FIT_BEST);
-    int32_t slot0 = mem_alloc_fixed(1, 80);
-    int32_t slot1 = mem_alloc_fixed(2, 180);
-    vga_print("Alloc P1(80KB)->slot "); vga_print_int(slot0); vga_print("\n");
-    vga_print("Alloc P2(180KB)->slot "); vga_print_int(slot1); vga_print("\n");
-    int32_t slot2 = mem_alloc_fixed(3, 450);
-    vga_print("Alloc P3(450KB)->slot "); vga_print_int(slot2); vga_print("\n");
-    int32_t waiting_slot = mem_request(4, 300);
-    vga_print("Request P4(300KB)->");
-    vga_print_int(waiting_slot);
-    vga_print(" (waiting)\n");
-    mem_free_by_pid(3);
-    uint32_t admitted = mem_try_admit_waiting();
-    vga_print("Admitted waiting requests=");
-    vga_print_int((int32_t)admitted);
-    vga_print("\n");
-    mem_dump_partitions();
+void pit_init(void) {
+    outb(0x43, 0x34); /* Channel 0, lobyte/hibyte, mode 2 */
+    outb(0x40, 0xFF);
+    outb(0x40, 0xFF);
+    last_pit = 0xFFFF;
+    accum_cycles = 0;
+}
 
-    rr_init(2);
-    rr_add_process("init", 3);
-    rr_add_process("workerA", 4);
-    for (int t = 0; t < 4; t++) {
-        rr_tick();
+bool pit_tick_elapsed(void) {
+    outb(0x43, 0x00); /* Latch channel 0 count */
+    uint8_t lo = inb(0x40);
+    uint8_t hi = inb(0x40);
+    uint16_t cur = ((uint16_t)hi << 8) | lo;
+    uint16_t delta = (uint16_t)(last_pit - cur); /* PIT counts down */
+    last_pit = cur;
+
+    accum_cycles += delta;
+    /* ~119,318 cycles = 100 ms */
+    if (accum_cycles >= 119318) {
+        accum_cycles -= 119318;
+        return true;
     }
-    rr_dump_table();
+    return false;
+}
 
+void kernel_main(void) {
+    pit_init();
+    mem_init(0x00100000);
+    proc_init();
+    rr_init(2);
     rag_init();
-    bool ok1 = rag_request_resource(0, 0);
-    bool ok2 = rag_request_resource(1, 1);
-    bool ok3 = rag_request_resource(0, 1);
-    bool ok4 = rag_request_resource(1, 0);
-    vga_print("RAG reqs ok=");
-    vga_print_int(ok1 && ok2 && ok3);
-    vga_print(" blocked_cycle=");
-    vga_print_int(!ok4);
-    vga_print("\n");
-    rag_dump_state();
+    ui_init();
+    shell_init();
 
-    vga_set_color(0x0A);
-    vga_print("\nKernel demo complete. Halting CPU.\n");
+    /* Populate dashboard with initial showcase on boot */
+    shell_run_demo_sequence();
+
+    uint32_t ticks = 0;
+    bool dirty = true;
+
+    while (1) {
+        char c = kbd_poll_char();
+        if (c != 0) {
+            shell_handle_char(c);
+            dirty = true;
+        }
+
+        /* Advance Round Robin scheduler & Gantt every 300 ms (3 PIT ticks) */
+        if (pit_tick_elapsed()) {
+            ticks++;
+            if (ticks % 3 == 0) {
+                rr_tick();
+                uint32_t cur = rr_get_current_pid();
+                ui_gantt_push(cur);
+                dirty = true;
+            }
+            ui_refresh_dashboard(ticks);
+            dirty = true;
+        }
+
+        if (dirty) {
+            ui_refresh_dashboard(ticks);
+            ui_flush();
+            dirty = false;
+        }
+    }
 }

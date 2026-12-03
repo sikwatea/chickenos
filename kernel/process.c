@@ -1,300 +1,301 @@
 #include "process.h"
 #include "memory.h"
+#include "deadlock_rag.h"
+#include "scheduler.h"
+#include "io.h"
+#include "ui.h"
 
-/* No malloc, no string.h: everything is static and tiny helpers are local. */
+static pcb_t proc_table[MAX_PROCS];
+static uint32_t next_pid = 1;
 
-static process_t table[PROC_TABLE_SIZE];
-static uint32_t  next_pid = 1;
-static uint32_t  now = 0;
+/* FIFO ready queue storing proc_table slot indices (0..MAX_PROCS-1) */
+static int32_t ready_q[MAX_PROCS];
+static uint32_t ready_count = 0;
 
-static int32_t  ready_q[PROC_TABLE_SIZE];
-static uint32_t ready_n = 0;
-static int32_t  wait_q[PROC_TABLE_SIZE];
-static uint32_t wait_n = 0;
+/* FIFO memory admission queue storing proc_table slot indices */
+static int32_t wait_q[MAX_MEM_WAITING];
+static uint32_t wait_count = 0;
 
-/* ---------------- small queue helpers ---------------- */
-
-static int q_push(int32_t *q, uint32_t *n, int32_t pid)
-{
-    if (*n >= PROC_TABLE_SIZE) return -1;
-    q[*n] = pid;
-    (*n)++;
-    return 0;
+static bool q_contains(const int32_t *q, uint32_t count, int32_t slot) {
+    for (uint32_t i = 0; i < count; i++) {
+        if (q[i] == slot) return true;
+    }
+    return false;
 }
 
-static void q_remove(int32_t *q, uint32_t *n, int32_t pid)
-{
-    for (uint32_t i = 0; i < *n; i++) {
-        if (q[i] == pid) {
-            for (uint32_t j = i; j + 1 < *n; j++) q[j] = q[j + 1];
-            (*n)--;
+static void ready_q_push(int32_t slot) {
+    if (ready_count >= MAX_PROCS || q_contains(ready_q, ready_count, slot)) {
+        return;
+    }
+    ready_q[ready_count++] = slot;
+}
+
+static void ready_q_remove(int32_t slot) {
+    for (uint32_t i = 0; i < ready_count; i++) {
+        if (ready_q[i] == slot) {
+            for (uint32_t j = i; j + 1 < ready_count; j++) {
+                ready_q[j] = ready_q[j + 1];
+            }
+            ready_count--;
             return;
         }
     }
 }
 
-/* ---------------- lookup ---------------- */
-
-static process_t *find(uint32_t pid)
-{
-    for (uint32_t i = 0; i < PROC_TABLE_SIZE; i++) {
-        if (table[i].state != PS_UNUSED && table[i].pid == pid) return &table[i];
+static void wait_q_push(int32_t slot) {
+    if (wait_count >= MAX_MEM_WAITING || q_contains(wait_q, wait_count, slot)) {
+        return;
     }
-    return NULL;
+    wait_q[wait_count++] = slot;
 }
 
-/* ---------------- transitions ---------------- */
+static void wait_q_remove(int32_t slot) {
+    for (uint32_t i = 0; i < wait_count; i++) {
+        if (wait_q[i] == slot) {
+            for (uint32_t j = i; j + 1 < wait_count; j++) {
+                wait_q[j] = wait_q[j + 1];
+            }
+            wait_count--;
+            return;
+        }
+    }
+}
 
-static bool legal(pstate_t from, pstate_t to)
-{
+static bool is_valid_transition(proc_state_t from, proc_state_t to) {
+    if (from == to) return true;
     switch (from) {
-    case PS_NEW:         return to == PS_READY || to == PS_WAITING_MEM || to == PS_TERMINATED;
-    case PS_WAITING_MEM: return to == PS_READY || to == PS_TERMINATED;
-    case PS_READY:       return to == PS_RUNNING || to == PS_TERMINATED;
-    case PS_RUNNING:     return to == PS_READY || to == PS_TERMINATED;
-    default:             return false;   /* UNUSED and TERMINATED are dead ends */
+        case PROC_NEW:
+            return to == PROC_READY || to == PROC_WAITING_MEM || to == PROC_TERMINATED;
+        case PROC_WAITING_MEM:
+            return to == PROC_READY || to == PROC_TERMINATED;
+        case PROC_READY:
+            return to == PROC_RUNNING || to == PROC_BLOCKED || to == PROC_TERMINATED;
+        case PROC_RUNNING:
+            return to == PROC_READY || to == PROC_BLOCKED || to == PROC_TERMINATED;
+        case PROC_BLOCKED:
+            return to == PROC_READY || to == PROC_TERMINATED;
+        default:
+            return false; /* PROC_UNUSED and PROC_TERMINATED are terminal */
     }
 }
 
-/* Does the transition and all of its side effects. Caller has validated. */
-static void enter_state(process_t *p, pstate_t to)
-{
-    pstate_t from = p->state;
-
-    if (from == PS_READY)       q_remove(ready_q, &ready_n, (int32_t)p->pid);
-    if (from == PS_WAITING_MEM) q_remove(wait_q,  &wait_n,  (int32_t)p->pid);
-
-    p->state = to;
-
-    switch (to) {
-    case PS_READY:
-        q_push(ready_q, &ready_n, (int32_t)p->pid);   /* tail: RR re-queue too */
-        break;
-    case PS_WAITING_MEM:
-        q_push(wait_q, &wait_n, (int32_t)p->pid);
-        break;
-    case PS_RUNNING:
-        if (!p->started) { p->started = true; p->start_time = now; }
-        break;
-    case PS_TERMINATED: {
-        uint32_t executed = p->burst_time - p->remaining_time;
-        p->finish_time     = now;
-        p->turnaround_time = p->finish_time - p->arrival_time;
-        p->waiting_time    = (p->turnaround_time > executed)
-                           ? (p->turnaround_time - executed) : 0;
-        if (p->partition >= 0) {            /* guard against a double free */
-            mem_free_by_pid(p->pid);
-            p->partition = -1;
-        }
-        break;
-    }
-    default:
-        break;
-    }
-}
-
-/* ---------------- public API ---------------- */
-
-void proc_init(void)
-{
-    for (uint32_t i = 0; i < PROC_TABLE_SIZE; i++) {
-        table[i].state = PS_UNUSED;
-        table[i].pid = 0;
-        table[i].partition = -1;
-    }
-    ready_n = 0;
-    wait_n = 0;
+void proc_init(void) {
     next_pid = 1;
-    now = 0;
-}
-
-int32_t proc_create(const char *name, uint32_t mem_kb, uint32_t burst)
-{
-    if (mem_kb == 0 || burst == 0) return -1;
-
-    process_t *p = NULL;
-    for (uint32_t i = 0; i < PROC_TABLE_SIZE; i++) {
-        if (table[i].state == PS_UNUSED) { p = &table[i]; break; }
+    ready_count = 0;
+    wait_count = 0;
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        proc_table[i].pid = 0;
+        proc_table[i].name[0] = '\0';
+        proc_table[i].state = PROC_UNUSED;
+        proc_table[i].mem_kb = 0;
+        proc_table[i].partition = -1;
+        proc_table[i].burst_remaining = 0;
+        proc_table[i].quantum_used = 0;
     }
-    if (p == NULL) return -1;               /* table full */
-
-    p->pid = next_pid++;
-    uint32_t k = 0;
-    if (name != NULL) {
-        while (name[k] != '\0' && k < PROC_NAME_LEN - 1) { p->name[k] = name[k]; k++; }
-    }
-    p->name[k] = '\0';
-
-    p->state = PS_NEW;
-    p->mem_kb = mem_kb;
-    p->partition = -1;
-    p->burst_time = burst;
-    p->remaining_time = burst;
-    p->arrival_time = now;
-    p->start_time = 0;
-    p->finish_time = 0;
-    p->waiting_time = 0;
-    p->turnaround_time = 0;
-    p->started = false;
-
-    int32_t slot = mem_alloc_fixed(p->pid, mem_kb);
-    if (slot >= 0) {
-        p->partition = slot;
-        enter_state(p, PS_READY);
-    } else {
-        enter_state(p, PS_WAITING_MEM);
-    }
-    return (int32_t)p->pid;
 }
 
-int32_t proc_set_state(uint32_t pid, pstate_t to)
-{
-    process_t *p = find(pid);
-    if (p == NULL) return -1;
-    if (!legal(p->state, to)) return -1;
-
-    /* READY needs a partition; only memory admission may grant one. */
-    if (to == PS_READY && p->partition < 0) return -1;
-
-    /* One virtual CPU: refuse a second RUNNING process. */
-    if (to == PS_RUNNING && proc_running_pid() >= 0) return -1;
-
-    enter_state(p, to);
-    if (to == PS_TERMINATED) proc_admit_waiting();   /* memory just freed */
-    return 0;
-}
-
-int32_t proc_finish(uint32_t pid)
-{
-    process_t *p = find(pid);
-    if (p == NULL || p->state != PS_RUNNING || p->remaining_time != 0) return -1;
-    return proc_set_state(pid, PS_TERMINATED);
-}
-
-int32_t proc_kill(uint32_t pid)
-{
-    process_t *p = find(pid);
-    if (p == NULL || p->state == PS_TERMINATED) return -1;
-    return proc_set_state(pid, PS_TERMINATED);
-}
-
-void proc_admit_waiting(void)
-{
-    /* First come, first served. enter_state() removes the entry from
-     * wait_q, so only advance the index when the process stays queued. */
-    uint32_t i = 0;
-    while (i < wait_n) {
-        process_t *p = find((uint32_t)wait_q[i]);
-        if (p == NULL) { q_remove(wait_q, &wait_n, wait_q[i]); continue; }
-        int32_t slot = mem_alloc_fixed(p->pid, p->mem_kb);
-        if (slot >= 0) {
-            p->partition = slot;
-            enter_state(p, PS_READY);
-        } else {
-            i++;
+int32_t proc_slot_by_pid(uint32_t pid) {
+    if (pid == 0) return -1;
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        if (proc_table[i].pid == pid &&
+            proc_table[i].state != PROC_UNUSED &&
+            proc_table[i].state != PROC_TERMINATED) {
+            return (int32_t)i;
         }
-    }
-}
-
-void proc_tick(void)
-{
-    int32_t rp = proc_running_pid();
-    if (rp >= 0) {
-        process_t *p = find((uint32_t)rp);
-        if (p != NULL && p->remaining_time > 0) p->remaining_time--;
-    }
-    now++;
-}
-
-uint32_t proc_reap_terminated(void)
-{
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < PROC_TABLE_SIZE; i++) {
-        if (table[i].state == PS_TERMINATED) {
-            table[i].state = PS_UNUSED;
-            table[i].pid = 0;
-            n++;
-        }
-    }
-    return n;
-}
-
-/* ---------------- queries ---------------- */
-
-const process_t *proc_get(uint32_t pid) { return find(pid); }
-uint32_t proc_now(void) { return now; }
-
-int32_t proc_running_pid(void)
-{
-    for (uint32_t i = 0; i < PROC_TABLE_SIZE; i++) {
-        if (table[i].state == PS_RUNNING) return (int32_t)table[i].pid;
     }
     return -1;
 }
 
-uint32_t proc_ready_count(void) { return ready_n; }
-int32_t  proc_ready_at(uint32_t index) { return index < ready_n ? ready_q[index] : -1; }
-uint32_t proc_waiting_count(void) { return wait_n; }
-int32_t  proc_waiting_at(uint32_t index) { return index < wait_n ? wait_q[index] : -1; }
-
-/* ---------------- ps output ---------------- */
-
-const char *proc_state_name(pstate_t s)
-{
-    switch (s) {
-    case PS_UNUSED:      return "UNUSED";
-    case PS_NEW:         return "NEW";
-    case PS_READY:       return "READY";
-    case PS_RUNNING:     return "RUNNING";
-    case PS_WAITING_MEM: return "WAITING_MEM";
-    case PS_TERMINATED:  return "TERMINATED";
-    default:             return "?";
+uint32_t proc_pid_by_slot(uint32_t slot) {
+    if (slot >= MAX_PROCS) return 0;
+    if (proc_table[slot].state == PROC_UNUSED ||
+        proc_table[slot].state == PROC_TERMINATED) {
+        return 0;
     }
+    return proc_table[slot].pid;
 }
 
-static void put_str(char *buf, uint32_t *pos, const char *s)
-{
-    while (*s != '\0' && *pos < 78) buf[(*pos)++] = *s++;
+pcb_t *proc_get_by_pid(uint32_t pid) {
+    int32_t slot = proc_slot_by_pid(pid);
+    return (slot >= 0) ? &proc_table[slot] : NULL;
 }
 
-static void put_uint(char *buf, uint32_t *pos, uint32_t v)
-{
-    char tmp[11];
-    uint32_t n = 0;
-    if (v == 0) tmp[n++] = '0';
-    while (v > 0 && n < 10) { tmp[n++] = (char)('0' + (v % 10)); v /= 10; }
-    while (n > 0 && *pos < 78) buf[(*pos)++] = tmp[--n];
+pcb_t *proc_get_by_slot(uint32_t slot) {
+    if (slot >= MAX_PROCS) return NULL;
+    return &proc_table[slot];
 }
 
-static void pad_to(char *buf, uint32_t *pos, uint32_t col)
-{
-    while (*pos < col && *pos < 78) buf[(*pos)++] = ' ';
+const pcb_t *proc_get_table(void) {
+    return proc_table;
 }
 
-void proc_dump_table(void (*out)(const char *line))
-{
-    char line[80];
-    uint32_t pos;
-
-    pos = 0;
-    put_str(line, &pos, "PID  NAME            STATE        MEM  PART BURST REM");
-    line[pos++] = '\n'; line[pos] = '\0';
-    out(line);
-
-    for (uint32_t i = 0; i < PROC_TABLE_SIZE; i++) {
-        const process_t *p = &table[i];
-        if (p->state == PS_UNUSED) continue;
-        pos = 0;
-        put_uint(line, &pos, p->pid);              pad_to(line, &pos, 5);
-        put_str(line, &pos, p->name);              pad_to(line, &pos, 21);
-        put_str(line, &pos, proc_state_name(p->state)); pad_to(line, &pos, 34);
-        put_uint(line, &pos, p->mem_kb);           pad_to(line, &pos, 39);
-        if (p->partition < 0) put_str(line, &pos, "-");
-        else put_uint(line, &pos, (uint32_t)p->partition);
-        pad_to(line, &pos, 44);
-        put_uint(line, &pos, p->burst_time);       pad_to(line, &pos, 50);
-        put_uint(line, &pos, p->remaining_time);
-        line[pos++] = '\n'; line[pos] = '\0';
-        out(line);
+int32_t proc_ready_pop(void) {
+    if (ready_count == 0) return -1;
+    int32_t slot = ready_q[0];
+    for (uint32_t i = 0; i + 1 < ready_count; i++) {
+        ready_q[i] = ready_q[i + 1];
     }
+    ready_count--;
+    return slot;
+}
+
+uint32_t proc_ready_count(void) {
+    return ready_count;
+}
+
+bool proc_set_state(uint32_t pid, proc_state_t to) {
+    int32_t slot = proc_slot_by_pid(pid);
+    if (slot < 0) return false;
+
+    pcb_t *p = &proc_table[slot];
+    proc_state_t from = p->state;
+    if (!is_valid_transition(from, to)) return false;
+    if (from == to) return true;
+
+    /* Cleanly detach from previous state queues */
+    if (from == PROC_READY) {
+        ready_q_remove(slot);
+    } else if (from == PROC_WAITING_MEM) {
+        wait_q_remove(slot);
+    }
+
+    bool was_running = (rr_get_current_pid() == pid);
+    p->state = to;
+
+    switch (to) {
+        case PROC_READY:
+            if (p->partition < 0) {
+                p->state = from;
+                return false;
+            }
+            p->quantum_used = 0;
+            ready_q_push(slot);
+            if (rr_get_current_pid() == 0) {
+                rr_dispatch();
+            }
+            break;
+
+        case PROC_WAITING_MEM:
+            wait_q_push(slot);
+            break;
+
+        case PROC_RUNNING:
+            p->quantum_used = 0;
+            break;
+
+        case PROC_BLOCKED:
+            p->quantum_used = 0;
+            if (was_running) {
+                rr_on_current_vacated();
+            }
+            break;
+
+        case PROC_TERMINATED:
+            p->burst_remaining = 0;
+            p->quantum_used = 0;
+            if (p->partition >= 0) {
+                mem_free_by_pid(p->pid);
+                p->partition = -1;
+            }
+            /* Release held/waited RAG edges (may wake BLOCKED processes) */
+            rag_release_all((uint32_t)slot);
+            /* Admit next compatible WAITING_MEM process into freed nest */
+            proc_admit_waiting();
+            /* Immediately yield CPU and dispatch next READY process */
+            if (was_running) {
+                rr_on_current_vacated();
+            }
+            break;
+
+        default:
+            break;
+    }
+
+    return true;
+}
+
+int32_t proc_create(const char *name, uint32_t mem_kb, uint32_t burst_ticks) {
+    if (!name || name[0] == '\0' || mem_kb == 0 || mem_kb > PARTITION_SIZE_KB || burst_ticks == 0) {
+        return PROC_ERR_INVALID;
+    }
+
+    /* Find an UNUSED slot first; reuse a TERMINATED slot if none are UNUSED */
+    int32_t slot = -1;
+    for (uint32_t i = 0; i < MAX_PROCS; i++) {
+        if (proc_table[i].state == PROC_UNUSED) {
+            slot = (int32_t)i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        for (uint32_t i = 0; i < MAX_PROCS; i++) {
+            if (proc_table[i].state == PROC_TERMINATED) {
+                slot = (int32_t)i;
+                break;
+            }
+        }
+    }
+    if (slot < 0) {
+        return PROC_ERR_TABLE_FULL;
+    }
+
+    uint32_t pid = next_pid++;
+    int32_t part = mem_alloc_fixed(pid, mem_kb);
+
+    /* If all 3 partitions are full, enforce the 3-slot admission queue cap */
+    if (part < 0 && wait_count >= MAX_MEM_WAITING) {
+        next_pid--; /* Roll back unused PID */
+        return PROC_ERR_WAIT_FULL;
+    }
+
+    /* Ensure slot has no leftover RAG edges before activation */
+    rag_release_all((uint32_t)slot);
+
+    pcb_t *p = &proc_table[slot];
+    p->pid = pid;
+    k_strcpy(p->name, name, PROC_NAME_LEN);
+    p->state = PROC_NEW;
+    p->mem_kb = mem_kb;
+    p->partition = part;
+    p->burst_remaining = burst_ticks;
+    p->quantum_used = 0;
+
+    if (part >= 0) {
+        proc_set_state(pid, PROC_READY);
+    } else {
+        proc_set_state(pid, PROC_WAITING_MEM);
+    }
+
+    return (int32_t)pid;
+}
+
+uint32_t proc_admit_waiting(void) {
+    uint32_t admitted = 0;
+    uint32_t i = 0;
+
+    while (i < wait_count) {
+        int32_t slot = wait_q[i];
+        pcb_t *p = &proc_table[slot];
+        if (p->state != PROC_WAITING_MEM) {
+            wait_q_remove(slot);
+            continue;
+        }
+
+        int32_t part = mem_alloc_fixed(p->pid, p->mem_kb);
+        if (part >= 0) {
+            p->partition = part;
+            /* proc_set_state removes slot from wait_q and enqueues to ready_q */
+            proc_set_state(p->pid, PROC_READY);
+            ui_log_audit("MEM ADMIT: Queued egg -> Nest", 0x0A);
+            admitted++;
+        } else {
+            i++;
+        }
+    }
+
+    return admitted;
+}
+
+bool proc_kill(uint32_t pid) {
+    return proc_set_state(pid, PROC_TERMINATED);
 }
